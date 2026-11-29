@@ -63,7 +63,7 @@ async function setup(context: TestContext) {
 
 function fakeEmbed(builder: EmbedBuilder) {
   const data = builder.toJSON();
-  return { ...data, fields: data.fields ?? [], toJSON: () => data } as unknown as Embed;
+  return { ...data, description: data.description ?? null, fields: data.fields ?? [], toJSON: () => data } as unknown as Embed;
 }
 
 function fakeMessage(id: string, authorId = "bot", embed = createPlayerEventEmbed(event)) {
@@ -110,13 +110,16 @@ test("every start and stop sends a new notice with TAB and preserves previous me
   await notices.setEventClosed(true);
   await notices.setEventClosed(false);
   assert.equal(channel.sent.length, 4);
-  assert.equal(channel.sent[1].embeds[0].description, `Изменения активности на сервере\n${EVENT_CLOSED_NOTICE}`);
-  assert.equal(channel.sent[2].embeds[0].description, `Изменения активности на сервере\n${EVENT_CLOSED_NOTICE}`);
+  for (const notice of channel.sent.slice(1, 3)) {
+    assert.equal(notice.embeds[0].title, "🔒 Сервер закрыт на ивент");
+    assert.equal(notice.embeds[0].description, null);
+  }
   assert.deepEqual(channel.sent[1].embeds[0].fields, [
     { name: "Онлайн", value: "**2/26**", inline: true },
     { name: "Карта", value: "**FFA\\_Duelyard**", inline: true },
   ]);
-  assert.equal(channel.sent[3].embeds[0].description, EVENT_OPEN_NOTICE);
+  assert.equal(channel.sent[3].embeds[0].title, "🔓 Сервер открыт");
+  assert.equal(channel.sent[3].embeds[0].description, "Доступен по текущему паролю");
   assert.deepEqual(channel.sent[3].embeds[0].fields, [
     { name: "Онлайн", value: "**2/26**", inline: true },
     { name: "Карта", value: "**FFA\\_Duelyard**", inline: true },
@@ -137,8 +140,9 @@ test("new notices use the persisted status after a restart and can be reopened",
   const notices = notifications(["one"]);
   assert.deepEqual(await notices.setEventClosed(true), { sent: 1, failed: 0 });
   await notices.publish(event);
-  assert.match(channel.sent[0].embeds[0].description!, /Сервер закрыт на ивент/);
-  assert.match(channel.sent[1].embeds[0].description!, /Сервер закрыт на ивент/);
+  assert.equal(channel.sent[0].embeds[0].title, EVENT_CLOSED_NOTICE);
+  assert.equal(channel.sent[1].embeds[0].title, "Активность на сервере");
+  assert.equal(channel.sent[1].embeds[0].description, EVENT_CLOSED_NOTICE);
 
   const restored = new EventStatusStore(path);
   await restored.load();
@@ -148,10 +152,12 @@ test("new notices use the persisted status after a restart and can be reopened",
     async () => ({ status: "online", snapshot: event, event: null }));
   await restarted.setEventClosed(false);
   await restarted.publish(event);
-  assert.match(channel.sent[0].embeds[0].description!, /Сервер закрыт/);
-  assert.match(channel.sent[1].embeds[0].description!, /Сервер закрыт/);
+  assert.equal(channel.sent[0].embeds[0].title, EVENT_CLOSED_NOTICE);
+  assert.equal(channel.sent[1].embeds[0].description, EVENT_CLOSED_NOTICE);
+  assert.equal(channel.sent[2].embeds[0].title, "🔓 Сервер открыт");
   assert.equal(channel.sent[2].embeds[0].description, EVENT_OPEN_NOTICE);
-  assert.doesNotMatch(channel.sent[3].embeds[0].description!, /Сервер закрыт/);
+  assert.equal(channel.sent[3].embeds[0].title, "Активность на сервере");
+  assert.equal(channel.sent[3].embeds[0].description, null);
   assert.equal(store.closed, true); // The old process is no longer used.
   assert.deepEqual(errors, []);
 });
@@ -163,7 +169,7 @@ test("one inaccessible channel does not prevent new notices in other channels", 
   const result = await notifications(["missing", "good"]).setEventClosed(true);
   assert.deepEqual(result, { sent: 1, failed: 1 });
   assert.equal(store.closed, true);
-  assert.match(channel.sent[0].embeds[0].description!, /Сервер закрыт/);
+  assert.equal(channel.sent[0].embeds[0].title, EVENT_CLOSED_NOTICE);
   assert.equal(errors.length, 1);
 });
 
@@ -184,8 +190,8 @@ test("a command during a slow send announces the status before later activity no
   release();
   await Promise.all([first, start, second]);
   assert.equal(channel.sent.length, 3);
-  assert.doesNotMatch(channel.sent[0].embeds[0].description!, /Сервер закрыт/);
-  assert.equal(channel.sent[1].embeds[0].description, `Изменения активности на сервере\n${EVENT_CLOSED_NOTICE}`);
+  assert.equal(channel.sent[0].embeds[0].description, null);
+  assert.equal(channel.sent[1].embeds[0].title, EVENT_CLOSED_NOTICE);
   assert.match(channel.sent[2].embeds[0].description!, /Сервер закрыт на ивент/);
   await notices.setEventClosed(false);
   assert.equal(channel.sent[3].embeds[0].description, EVENT_OPEN_NOTICE);
@@ -229,7 +235,8 @@ test("start and stop still save and announce the status when server data is unav
       assert.deepEqual(await notices.setEventClosed(closed), { sent: 1, failed: 0 });
       assert.equal(store.closed, closed);
       const embed = channel.sent.at(-1)!.embeds[0];
-      assert.equal(embed.description, closed ? `Изменения активности на сервере\n${EVENT_CLOSED_NOTICE}` : EVENT_OPEN_NOTICE);
+      assert.equal(embed.title, closed ? EVENT_CLOSED_NOTICE : "🔓 Сервер открыт");
+      assert.equal(embed.description, closed ? null : EVENT_OPEN_NOTICE);
       assert.deepEqual(embed.fields, [
         { name: "Онлайн", value: "Нет данных", inline: true },
         { name: "Карта", value: "Нет данных", inline: true },
@@ -260,10 +267,9 @@ test("refreshing for start can publish real player changes without blocking the 
   assert.deepEqual(await notices.setEventClosed(true), { sent: 1, failed: 0 });
   await Promise.all(deliveries);
   assert.equal(channel.sent.length, 2);
-  for (const message of channel.sent) {
-    assert.match(message.embeds[0].description!, /Сервер закрыт на ивент/);
-    assert.equal(message.embeds[0].fields[0].value, "**2/26**");
-  }
+  assert.equal(channel.sent[0].embeds[0].title, EVENT_CLOSED_NOTICE);
+  assert.equal(channel.sent[1].embeds[0].description, EVENT_CLOSED_NOTICE);
+  for (const message of channel.sent) assert.equal(message.embeds[0].fields[0].value, "**2/26**");
   assert.equal(channel.sent[1].embeds[0].fields[2].value, "• **b**");
 });
 

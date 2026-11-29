@@ -3,20 +3,16 @@ import type { PlayerEventBatchMessage, ServerSnapshot } from "./server-monitor";
 import { SERVER_MAPS } from "./server-maps";
 
 export const ONLINE_PLAYERS_BUTTON_ID = "online_players_tab";
-export const ACTIVITY_DESCRIPTION = "Изменения активности на сервере";
 export const EVENT_CLOSED_NOTICE = "🔒 Сервер закрыт на ивент";
-export const EVENT_OPEN_NOTICE = "🔓 Сервер доступен по текущему паролю";
+export const EVENT_OPEN_NOTICE = "Доступен по текущему паролю";
 
 export function createEventStatusEmbed(eventClosed: boolean, snapshot?: ServerSnapshot) {
   const embed = new EmbedBuilder()
     .setColor(eventClosed ? 0xfee75c : 0x57f287)
-    .setDescription(eventClosed ? formatActivityDescription(true) : EVENT_OPEN_NOTICE)
+    .setTitle(eventClosed ? EVENT_CLOSED_NOTICE : "🔓 Сервер открыт")
     .setTimestamp();
+  if (!eventClosed) embed.setDescription(EVENT_OPEN_NOTICE);
   return addServerFields(embed, snapshot);
-}
-
-export function formatActivityDescription(eventClosed: boolean) {
-  return eventClosed ? `${ACTIVITY_DESCRIPTION}\n${EVENT_CLOSED_NOTICE}` : ACTIVITY_DESCRIPTION;
 }
 
 export function createOnlinePlayersButtonRow() {
@@ -32,8 +28,9 @@ export function createPlayerEventEmbed(event: PlayerEventBatchMessage, eventClos
   }
   const embed = new EmbedBuilder()
     .setColor(color)
-    .setDescription(formatActivityDescription(eventClosed))
+    .setTitle("Активность на сервере")
     .setTimestamp(event.updatedAt);
+  if (eventClosed) embed.setDescription(EVENT_CLOSED_NOTICE);
   addServerFields(embed, event);
 
   if (event.joinedPlayers.length > 0) {
