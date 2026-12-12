@@ -52,8 +52,7 @@ interface ServerMonitorOptions {
 function validateInfo(info: ServerInfo) {
   if (
     info.header !== "I" ||
-    !Number.isInteger(info.players) || info.players < 0 ||
-    !Number.isInteger(info.max_players) || info.max_players < info.players ||
+    !Number.isInteger(info.max_players) || info.max_players < 0 ||
     typeof info.map !== "string"
   ) {
     throw new Error("Некорректный ответ на запрос информации о сервере");
@@ -114,16 +113,19 @@ export class ServerMonitor {
           throw new Error("Некорректный ответ на запрос списка игроков");
         }
 
+        const onlineCount = players.length;
+        // A spurious empty list must not allow a restart of a populated server.
+        const emptyListConfirmed = before.players === 0 && after.players === 0;
         if (
           before.map === after.map &&
           before.max_players === after.max_players &&
-          before.players === after.players &&
-          players.length === after.players
+          onlineCount <= after.max_players &&
+          (onlineCount > 0 || emptyListConfirmed)
         ) {
           const snapshot: ServerSnapshot = {
             // Keep unnamed slots: dropping them would make the displayed count disagree with TAB.
             players: players.map((player) => player.name),
-            onlineCount: players.length,
+            onlineCount,
             maxPlayers: after.max_players,
             map: after.map,
             updatedAt: (this.options.now ?? Date.now)(),
@@ -149,7 +151,7 @@ export class ServerMonitor {
         if (attempt < 2) await delay(this.options.retryDelayMs ?? 250);
       }
 
-      throw new Error("Количество игроков или карта не совпадают в ответах сервера после трёх попыток");
+      throw new Error("Не удалось подтвердить карту, вместимость или список игроков после трёх попыток");
     } catch (error) {
       // The library leaves its socket open on timeouts; discard it before the next refresh.
       this.query.close?.();

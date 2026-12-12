@@ -67,24 +67,30 @@ test("empty PLAYER with INFO 5 never reports that all six players left and prese
   assert.equal(outcomes.filter((result) => result.status === "online" && result.event).length, 1);
 });
 
-test("INFO 4 / PLAYER 6 is retried and all displays receive the validated six-player snapshot", async () => {
+test("player counts, names and activity come from PLAYER despite conflicting INFO counts", async () => {
   const query = new FakeQuery();
-  query.sample(4, ["a", "b", "c", "d"]);
-  query.sample(4, ["a", "b", "c", "d", "e", "f"]);
-  query.sample(6, ["a", "b", "c", "d", "e", "f"]);
+  query.sample(27, ["a", "b", "c"], "TO_Coxwell");
+  query.infoReplies.push(info(4, "TO_Coxwell"), info(1, "TO_Coxwell"));
+  query.playerReplies.push(players(["a", "d"]));
   const server = monitor(query);
-  await server.refresh();
+  const first = online(await server.refresh());
   const result = online(await server.refresh());
 
-  assert.equal(result.snapshot.onlineCount, 6);
+  assert.equal(first.snapshot.onlineCount, 3);
+  assert.equal(first.event, null);
+  assert.equal(result.snapshot.onlineCount, 2);
+  assert.deepEqual(result.snapshot.players, ["a", "d"]);
+  assert.equal(result.snapshot.maxPlayers, 26);
+  assert.equal(result.snapshot.map, "TO_Coxwell");
   assert.equal(result.snapshot.updatedAt, 123456000);
-  assert.equal(result.event?.onlineCount, 6);
-  assert.deepEqual(result.event?.joinedPlayers, ["e", "f"]);
-  assert.match(formatOnlinePlayersMessage(result.snapshot), /Игроки онлайн — 6\/26/);
+  assert.equal(result.event?.onlineCount, 2);
+  assert.deepEqual(result.event?.joinedPlayers, ["d"]);
+  assert.deepEqual(result.event?.leftPlayers, ["b", "c"]);
+  assert.match(formatOnlinePlayersMessage(result.snapshot), /Игроки онлайн — 2\/26/);
   assert.equal(query.infoReplies.length, 0);
 });
 
-test("count or map changes across PLAYER are retried before publishing events", async () => {
+test("map changes across PLAYER are retried before publishing events", async () => {
   const query = new FakeQuery();
   query.sample(1, ["a"], "old_map");
   query.infoReplies.push(info(1, "old_map"), info(2, "new_map"));
