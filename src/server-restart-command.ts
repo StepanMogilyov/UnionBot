@@ -167,11 +167,9 @@ export class ServerRestartCommand {
 
       const status = await this.options.nitrado.getStatus();
       if (status !== "started" && status !== "stopped") return "deferred";
-      if (preset === "duelyard") {
-        // Recheck after reading Nitrado: a player may have joined since the minute poll.
-        const result = await this.options.refresh();
-        if (result.status !== "online" || result.snapshot.onlineCount !== 0) return "deferred";
-      }
+      // Recheck after reading Nitrado: a player may have joined since the minute poll.
+      const beforeSave = await this.options.refresh();
+      if (beforeSave.status !== "online" || beforeSave.snapshot.onlineCount !== 0) return "deferred";
       if (!options.shouldApply()) return "deferred";
 
       // Persist the attempt before either POST: a timeout can mean it was accepted.
@@ -185,11 +183,9 @@ export class ServerRestartCommand {
       if (savedStatus !== "started" && savedStatus !== "stopped") {
         return "deferred";
       }
-      if (preset === "duelyard") {
-        // Saving and verifying settings takes time. Never restart players who joined meanwhile.
-        const result = await this.options.refresh();
-        if (result.status !== "online" || result.snapshot.onlineCount !== 0) return "deferred";
-      }
+      // Saving and verifying settings takes time. Never restart players who joined meanwhile.
+      const beforeRestart = await this.options.refresh();
+      if (beforeRestart.status !== "online" || beforeRestart.snapshot.onlineCount !== 0) return "deferred";
       if (!options.shouldApply()) return "deferred";
       await options.beforeRestart?.();
       if (!options.shouldApply()) return "deferred";

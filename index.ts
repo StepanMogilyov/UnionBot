@@ -1,9 +1,9 @@
-const query = require("source-server-query") as SourceServerQuery;
 require("dotenv").config();
 
 import { join } from "node:path";
 import { Client, GatewayIntentBits, MessageFlags } from "discord.js";
-import { ServerMonitor, type ServerRefreshResult, type SourceServerQuery } from "./src/server-monitor";
+import { ServerMonitor, type ServerRefreshResult } from "./src/server-monitor";
+import { createSourceServerQuery } from "./src/source-server-query";
 import { StatusChannelUpdater, isStatusChannelRateLimit } from "./src/status-channel-updater";
 import { ONLINE_PLAYERS_BUTTON_ID, formatOnlinePlayersMessage } from "./src/discord-messages";
 import { EventStatusStore } from "./src/event-status";
@@ -46,7 +46,7 @@ const activityNotifications = new ActivityNotifications(client, channelIds, even
   (channelId, error) => console.error(`Ошибка отправки уведомления в канал ${channelId}:`, error),
   checkServer,
   (closed) => statusChannelUpdater.setEventClosed(closed));
-const serverMonitor = new ServerMonitor(query, {
+const serverMonitor = new ServerMonitor(createSourceServerQuery(), {
   host: HOST,
   port: Number(PORT),
   timeout: serverQueryTimeout,

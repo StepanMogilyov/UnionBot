@@ -4,7 +4,6 @@ const OFFLINE_CONFIRMATION_FAILURES = 5;
 
 export interface ServerInfo {
   header: string;
-  players: number;
   max_players: number;
   map: string;
 }
@@ -114,13 +113,10 @@ export class ServerMonitor {
         }
 
         const onlineCount = players.length;
-        // A spurious empty list must not allow a restart of a populated server.
-        const emptyListConfirmed = before.players === 0 && after.players === 0;
         if (
           before.map === after.map &&
           before.max_players === after.max_players &&
-          onlineCount <= after.max_players &&
-          (onlineCount > 0 || emptyListConfirmed)
+          onlineCount <= after.max_players
         ) {
           const snapshot: ServerSnapshot = {
             // Keep unnamed slots: dropping them would make the displayed count disagree with TAB.

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { formatOnlinePlayersMessage } from "../src/discord-messages";
 import { ServerMonitor, type ServerInfo, type ServerPlayer, type ServerRefreshResult, type SourceServerQuery } from "../src/server-monitor";
 
-function info(players: number, map = "FFA_Duelyard"): ServerInfo {
+function info(players: number, map = "FFA_Duelyard"): ServerInfo & { players: number } {
   return { header: "I", players, max_players: 26, map };
 }
 
@@ -48,11 +48,12 @@ function online(result: ServerRefreshResult) {
   return result;
 }
 
-test("empty PLAYER with INFO 5 never reports that all six players left and preserves the last valid baseline", async () => {
+test("an invalid PLAYER reply preserves the activity baseline", async () => {
   const query = new FakeQuery();
   const names = ["Doctor Neon", "STRESS", "Jaime L.", "steriks", "Beerson", "KARFE"];
   query.sample(6, names);
-  for (let i = 0; i < 3; i++) query.sample(5, []);
+  query.infoReplies.push(info(5));
+  query.playerReplies.push(new Error("Некорректный ответ A2S_PLAYER"));
   query.sample(5, names.slice(0, 5));
   const outcomes: ServerRefreshResult[] = [];
   const server = monitor(query, (result) => outcomes.push(result));
@@ -116,6 +117,27 @@ test("a confirmed zero-player snapshot reports real departures and an empty TAB"
   assert.deepEqual(result.event?.leftPlayers, ["a", "b"]);
   assert.equal(result.event?.onlineCount, 0);
   assert.match(formatOnlinePlayersMessage(result.snapshot), /0\/26/);
+});
+
+test("a valid empty list reports the last departure immediately even when INFO still reports players", async () => {
+  const query = new FakeQuery();
+  query.sample(2, ["a"]);
+  query.sample(2, []);
+  query.sample(2, []);
+  query.sample(2, ["b"]);
+  const server = monitor(query);
+
+  assert.equal(online(await server.refresh()).event, null);
+  const departure = online(await server.refresh());
+  assert.deepEqual(departure.event?.leftPlayers, ["a"]);
+  assert.equal(departure.snapshot.onlineCount, 0);
+  assert.match(formatOnlinePlayersMessage(departure.snapshot), /0\/26/);
+
+  const stillEmpty = online(await server.refresh());
+  assert.equal(stillEmpty.event, null);
+
+  const arrival = online(await server.refresh());
+  assert.deepEqual(arrival.event?.joinedPlayers, ["b"]);
 });
 
 test("unnamed players keep their slots and do not create false name-based departures", async () => {

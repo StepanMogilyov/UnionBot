@@ -97,7 +97,7 @@ test("the timer fires at 19:55 independently of minute polls and checks again at
   assert.equal(state.refreshes, 1, "the 21:00 boundary must request fresh player data");
 });
 
-test("LTS is installed once at Wednesday 19:55 regardless of players or query availability", async (context) => {
+test("LTS waits after 19:55 until PLAYER returns a valid empty list", async (context) => {
   for (const queryStatus of ["online", "unavailable", "offline"]) {
     const { state, schedule } = await setup(context);
     state.count = 12;
@@ -107,11 +107,17 @@ test("LTS is installed once at Wednesday 19:55 regardless of players or query av
     assert.deepEqual(state.rotations, []);
     state.now = START;
     await schedule.check();
+    assert.deepEqual(state.rotations, []);
+    assert.deepEqual(state.restarts, []);
+
+    state.now = START + MINUTE;
+    state.queryStatus = "online";
+    state.count = 0;
+    await schedule.check();
     await schedule.check();
     assert.deepEqual(state.rotations, [getPresetMaps("lts")]);
     assert.equal(state.restarts.length, 1);
     assert.match(state.restarts[0], /\/union set lts; automatic Wednesday schedule Europe\/Moscow/);
-    assert.equal(state.refreshes, 0, "starting LTS must not depend on a player query");
   }
 });
 
@@ -147,6 +153,7 @@ test("partial, extra and reordered LTS rotations are replaced by the complete pr
 test("an empty server stays on LTS through 20:59:59 and returns once from 21:00", async (context) => {
   const { state, schedule, snapshot } = await setup(context);
   await schedule.check();
+  const refreshesAtStart = state.refreshes;
   for (const now of [START + MINUTE, END - MINUTE, END - 1]) {
     state.now = now;
     await schedule.check(snapshot());
@@ -155,7 +162,7 @@ test("an empty server stays on LTS through 20:59:59 and returns once from 21:00"
   state.now = END;
   await schedule.check();
   assert.deepEqual(state.rotations, [getPresetMaps("lts"), ["FFA_Duelyard"]]);
-  assert.equal(state.refreshes, 3, "21:00, saving and restarting each validate emptiness");
+  assert.equal(state.refreshes - refreshesAtStart, 3, "21:00, saving and restarting each validate emptiness");
   state.now += MINUTE;
   await schedule.check(snapshot());
   assert.equal(state.restarts.length, 2);
@@ -315,6 +322,28 @@ test("verified LTS settings still get their restart after Nitrado becomes availa
   await restored.check();
   assert.equal(state.rotations.length, 1, "verified settings must not be saved twice");
   assert.equal(state.restarts.length, 1, "resume the unfinished LTS restart");
+});
+
+test("a failed PLAYER check after saving LTS defers the restart until the server is empty", async (context) => {
+  const fixture = await setup(context, { onSave: () => { fixture.state.queryStatus = "unavailable"; } });
+  const { state, schedule, makeSchedule } = fixture;
+  await schedule.check();
+  assert.deepEqual(state.rotations, [getPresetMaps("lts")]);
+  assert.equal(state.restarts.length, 0);
+
+  const restored = makeSchedule();
+  await restored.load();
+  state.queryStatus = "online";
+  state.count = 1;
+  state.now += MINUTE;
+  await restored.check();
+  assert.equal(state.restarts.length, 0);
+
+  state.count = 0;
+  state.now += MINUTE;
+  await restored.check();
+  assert.equal(state.rotations.length, 1);
+  assert.equal(state.restarts.length, 1);
 });
 
 test("the 21:00 boundary queries players even while an earlier scheduled operation is pending", async (context) => {
