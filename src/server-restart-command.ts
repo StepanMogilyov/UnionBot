@@ -160,6 +160,7 @@ export class ServerRestartCommand {
     this.busy = true;
     try {
       const maps = getPresetMaps(preset);
+      const requiresEmptyServer = preset === "duelyard";
       const initialStatus = await this.options.nitrado.getStatus();
       if (initialStatus !== "started" && initialStatus !== "stopped") return "deferred";
       const unchanged = isSameMapRotation(await this.options.nitrado.getMapRotation(), maps);
@@ -167,9 +168,11 @@ export class ServerRestartCommand {
 
       const status = await this.options.nitrado.getStatus();
       if (status !== "started" && status !== "stopped") return "deferred";
-      // Recheck after reading Nitrado: a player may have joined since the minute poll.
-      const beforeSave = await this.options.refresh();
-      if (beforeSave.status !== "online" || beforeSave.snapshot.onlineCount !== 0) return "deferred";
+      if (requiresEmptyServer) {
+        // A player may have joined since the minute poll.
+        const beforeSave = await this.options.refresh();
+        if (beforeSave.status !== "online" || beforeSave.snapshot.onlineCount !== 0) return "deferred";
+      }
       if (!options.shouldApply()) return "deferred";
 
       // Persist the attempt before either POST: a timeout can mean it was accepted.
@@ -183,9 +186,11 @@ export class ServerRestartCommand {
       if (savedStatus !== "started" && savedStatus !== "stopped") {
         return "deferred";
       }
-      // Saving and verifying settings takes time. Never restart players who joined meanwhile.
-      const beforeRestart = await this.options.refresh();
-      if (beforeRestart.status !== "online" || beforeRestart.snapshot.onlineCount !== 0) return "deferred";
+      if (requiresEmptyServer) {
+        // Returning to Duelyard must also wait for anyone who joined during the save.
+        const beforeRestart = await this.options.refresh();
+        if (beforeRestart.status !== "online" || beforeRestart.snapshot.onlineCount !== 0) return "deferred";
+      }
       if (!options.shouldApply()) return "deferred";
       await options.beforeRestart?.();
       if (!options.shouldApply()) return "deferred";

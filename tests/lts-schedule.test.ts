@@ -5,7 +5,7 @@ import { test, type TestContext } from "node:test";
 import { LtsSchedule, nextLtsBoundary } from "../src/lts-schedule";
 import { ServerRestartCommand } from "../src/server-restart-command";
 import { getPresetMaps } from "../src/server-maps";
-import type { ServerRefreshResult } from "../src/server-monitor";
+import { ServerMonitor, type ServerRefreshResult } from "../src/server-monitor";
 import { createTestDirectory } from "./test-directory";
 
 const START = Date.parse("2026-10-28T19:55:00+03:00");
@@ -14,6 +14,7 @@ const MINUTE = 60_000;
 
 async function setup(context: TestContext, options: {
   rotation?: string[]; saveError?: Error; restartError?: Error; onSave?: (maps: readonly string[]) => void;
+  refresh?: () => Promise<ServerRefreshResult>;
 } = {}) {
   const directory = await createTestDirectory(context);
   const filePath = join(directory, "lts-schedule.json");
@@ -28,7 +29,10 @@ async function setup(context: TestContext, options: {
       maxPlayers: 26, map: "LTS_Wardenglade", updatedAt: state.now,
     } }
     : { status: state.queryStatus as "offline" | "unavailable", error: new Error("query failed") };
-  const refresh = async () => { state.refreshes++; return snapshot(); };
+  const refresh = async () => {
+    state.refreshes++;
+    return options.refresh?.() ?? snapshot();
+  };
   const command = new ServerRestartCommand({
     commandName: "union", roleIds: [], refresh,
     nitrado: {
@@ -77,27 +81,76 @@ test("weekly boundaries use Moscow Wednesday 19:55 and 21:00 across London's win
   assert.equal(nextLtsBoundary(Date.parse("2026-10-29T19:55:00+03:00")), START + 7 * 24 * 60 * MINUTE);
 });
 
-test("the timer fires at 19:55 independently of minute polls and checks again at 21:00", async (context) => {
+test("the timer starts LTS on an occupied server and the monitor returns to Duelyard after the last player leaves", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
-  const { state, schedule } = await setup(context);
+  let monitor: ServerMonitor;
+  const { state, schedule } = await setup(context, { refresh: () => monitor.refresh() });
+  let playerQueries = 0;
+  monitor = new ServerMonitor({
+    async info() { return { header: "I", max_players: 26, map: state.rotation[0] }; },
+    async players() {
+      playerQueries++;
+      return Array.from({ length: state.count }, (_, index) => ({ index, name: "", score: 0, duration: 1 }));
+    },
+  }, {
+    host: "test", port: 27015, timeout: 1000, now: () => state.now,
+    onRefresh: (result) => { void schedule.check(result); },
+  });
+  const check = context.mock.method(schedule, "check");
+  const ltsRotation = getPresetMaps("lts");
   state.now = START - 37_000;
-  const check = context.mock.method(schedule, "check", async () => {});
+  state.count = 12;
   context.after(() => schedule.stop());
   schedule.start();
-  assert.equal(check.mock.callCount(), 1);
+  await check.mock.calls[0].result;
+
+  state.now = START - 1;
   context.mock.timers.tick(36_999);
-  assert.equal(check.mock.callCount(), 1);
+  assert.deepEqual(state.rotations, []);
+  assert.deepEqual(state.restarts, []);
   state.now = START;
   context.mock.timers.tick(1);
   assert.equal(check.mock.callCount(), 2);
+  await check.mock.calls[1].result;
+  assert.deepEqual(state.rotations, [ltsRotation]);
+  assert.equal(state.restarts.length, 1);
+  assert.equal(playerQueries, 0, "the LTS timer does not need a player poll");
+
+  state.now = END - 1;
+  context.mock.timers.tick(END - START - 1);
+  state.count = 0;
+  await monitor.refresh();
+  await check.mock.calls.at(-1)?.result;
+  assert.deepEqual(state.rotations, [ltsRotation]);
+  assert.equal(state.restarts.length, 1);
+
   state.now = END;
-  context.mock.timers.tick(65 * MINUTE);
+  state.count = 1;
+  context.mock.timers.tick(1);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(check.mock.callCount(), 3);
-  assert.equal(state.refreshes, 1, "the 21:00 boundary must request fresh player data");
+  await check.mock.calls.at(-1)?.result;
+  assert.equal(playerQueries, 2, "the 21:00 timer requests a fresh roster");
+  assert.deepEqual(state.rotations, [ltsRotation], "the remaining unnamed player still occupies a slot");
+  assert.equal(state.restarts.length, 1);
+
+  state.now += MINUTE;
+  state.count = 0;
+  await monitor.refresh();
+  await check.mock.calls.at(-1)?.result;
+  assert.deepEqual(state.rotations, [ltsRotation, ["FFA_Duelyard"]]);
+  assert.deepEqual(state.restarts, [
+    "UnionBot /union set lts; automatic Wednesday schedule Europe/Moscow",
+    "UnionBot /union set duelyard; automatic Wednesday schedule Europe/Moscow",
+  ]);
+
+  state.now += MINUTE;
+  await monitor.refresh();
+  await check.mock.calls.at(-1)?.result;
+  assert.equal(state.rotations.length, 2);
+  assert.equal(state.restarts.length, 2);
 });
 
-test("LTS waits after 19:55 until PLAYER returns a valid empty list", async (context) => {
+test("LTS starts at 19:55 regardless of players or PLAYER availability", async (context) => {
   for (const queryStatus of ["online", "unavailable", "offline"]) {
     const { state, schedule } = await setup(context);
     state.count = 12;
@@ -107,17 +160,15 @@ test("LTS waits after 19:55 until PLAYER returns a valid empty list", async (con
     assert.deepEqual(state.rotations, []);
     state.now = START;
     await schedule.check();
-    assert.deepEqual(state.rotations, []);
-    assert.deepEqual(state.restarts, []);
-
-    state.now = START + MINUTE;
-    state.queryStatus = "online";
-    state.count = 0;
-    await schedule.check();
-    await schedule.check();
     assert.deepEqual(state.rotations, [getPresetMaps("lts")]);
     assert.equal(state.restarts.length, 1);
     assert.match(state.restarts[0], /\/union set lts; automatic Wednesday schedule Europe\/Moscow/);
+    assert.equal(state.refreshes, 0);
+
+    state.now += MINUTE;
+    await schedule.check();
+    assert.equal(state.rotations.length, 1);
+    assert.equal(state.restarts.length, 1);
   }
 });
 
@@ -132,11 +183,13 @@ test("no other weekday starts LTS at 19:55", async (context) => {
 
 test("the full installed LTS rotation skips mutations but still arms the return", async (context) => {
   const { state, schedule } = await setup(context, { rotation: getPresetMaps("lts") });
+  state.count = 12;
   await schedule.check();
   assert.deepEqual(state.rotations, []);
   assert.deepEqual(state.restarts, []);
   assert.equal(state.rotationReads, 1);
   state.now = END;
+  state.count = 0;
   await schedule.check();
   assert.deepEqual(state.rotations, [["FFA_Duelyard"]]);
   assert.equal(state.restarts.length, 1);
@@ -150,19 +203,24 @@ test("partial, extra and reordered LTS rotations are replaced by the complete pr
   }
 });
 
-test("an empty server stays on LTS through 20:59:59 and returns once from 21:00", async (context) => {
+test("an empty server stays on LTS through 20:59:59 and the 21:00 timer returns it to Duelyard once", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
   const { state, schedule, snapshot } = await setup(context);
-  await schedule.check();
-  const refreshesAtStart = state.refreshes;
+  const check = context.mock.method(schedule, "check");
+  context.after(() => schedule.stop());
+  schedule.start();
+  await check.mock.calls[0].result;
   for (const now of [START + MINUTE, END - MINUTE, END - 1]) {
     state.now = now;
     await schedule.check(snapshot());
     assert.deepEqual(state.rotations, [getPresetMaps("lts")]);
   }
   state.now = END;
-  await schedule.check();
+  context.mock.timers.tick(END - START);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await check.mock.calls.at(-1)?.result;
   assert.deepEqual(state.rotations, [getPresetMaps("lts"), ["FFA_Duelyard"]]);
-  assert.equal(state.refreshes - refreshesAtStart, 3, "21:00, saving and restarting each validate emptiness");
+  assert.equal(state.refreshes, 3, "21:00, saving and restarting each validate emptiness");
   state.now += MINUTE;
   await schedule.check(snapshot());
   assert.equal(state.restarts.length, 2);
@@ -170,13 +228,14 @@ test("an empty server stays on LTS through 20:59:59 and returns once from 21:00"
 
 test("after 21:00 it waits for all players to leave, including after midnight", async (context) => {
   const { state, schedule, snapshot } = await setup(context);
+  state.count = 5;
   await schedule.check();
   state.now = END;
-  state.count = 5;
   await schedule.check();
   state.now += MINUTE;
   state.count = 1;
   await schedule.check(snapshot());
+  assert.deepEqual(state.rotations, [getPresetMaps("lts")]);
   assert.equal(state.restarts.length, 1);
   state.now = Date.parse("2026-10-29T00:05:00+03:00");
   state.count = 0;
@@ -196,6 +255,7 @@ test("offline, unavailable and pre-21:00 snapshots never trigger the return", as
     state.queryStatus = status;
     await schedule.check(snapshot());
   }
+  assert.deepEqual(state.rotations, [getPresetMaps("lts")]);
   assert.equal(state.restarts.length, 1);
   state.queryStatus = "online";
   await schedule.check(snapshot());
@@ -209,6 +269,7 @@ test("a player joining after the minute snapshot defers the return", async (cont
   const empty = snapshot();
   state.count = 1;
   await schedule.check(empty);
+  assert.deepEqual(state.rotations, [getPresetMaps("lts")]);
   assert.equal(state.restarts.length, 1);
   state.count = 0;
   state.now += MINUTE;
@@ -316,34 +377,13 @@ test("verified LTS settings still get their restart after Nitrado becomes availa
   assert.equal(state.rotations.length, 1);
   assert.equal(state.restarts.length, 0);
   state.status = "started";
+  state.count = 1;
   state.now += MINUTE;
   const restored = makeSchedule();
   await restored.load();
   await restored.check();
   assert.equal(state.rotations.length, 1, "verified settings must not be saved twice");
   assert.equal(state.restarts.length, 1, "resume the unfinished LTS restart");
-});
-
-test("a failed PLAYER check after saving LTS defers the restart until the server is empty", async (context) => {
-  const fixture = await setup(context, { onSave: () => { fixture.state.queryStatus = "unavailable"; } });
-  const { state, schedule, makeSchedule } = fixture;
-  await schedule.check();
-  assert.deepEqual(state.rotations, [getPresetMaps("lts")]);
-  assert.equal(state.restarts.length, 0);
-
-  const restored = makeSchedule();
-  await restored.load();
-  state.queryStatus = "online";
-  state.count = 1;
-  state.now += MINUTE;
-  await restored.check();
-  assert.equal(state.restarts.length, 0);
-
-  state.count = 0;
-  state.now += MINUTE;
-  await restored.check();
-  assert.equal(state.rotations.length, 1);
-  assert.equal(state.restarts.length, 1);
 });
 
 test("the 21:00 boundary queries players even while an earlier scheduled operation is pending", async (context) => {
@@ -394,6 +434,29 @@ test("failed preflight cannot start late LTS or reset unrelated maps after 21:00
   state.now = END;
   await schedule.check();
   assert.deepEqual(state.rotations, []);
+});
+
+test("saving LTS across 21:00 skips its late restart and waits for an empty server before returning to Duelyard", async (context) => {
+  const fixture = await setup(context, { onSave: (maps) => {
+    if (maps[0].startsWith("LTS_")) fixture.state.now = END;
+  } });
+  const { state, schedule, snapshot } = fixture;
+  const ltsRotation = getPresetMaps("lts");
+  state.now = END - 1;
+  state.count = 2;
+  await schedule.check();
+  assert.deepEqual(state.rotations, [ltsRotation]);
+  assert.deepEqual(state.restarts, []);
+
+  await schedule.check(snapshot());
+  assert.deepEqual(state.rotations, [ltsRotation]);
+  assert.deepEqual(state.restarts, []);
+
+  state.now += MINUTE;
+  state.count = 0;
+  await schedule.check(snapshot());
+  assert.deepEqual(state.rotations, [ltsRotation, ["FFA_Duelyard"]]);
+  assert.deepEqual(state.restarts, ["UnionBot /union set duelyard; automatic Wednesday schedule Europe/Moscow"]);
 });
 
 test("ambiguous POST failures cannot replay on polls or bot restarts", async (context) => {
